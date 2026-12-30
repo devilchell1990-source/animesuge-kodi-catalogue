@@ -1,0 +1,23 @@
+{
+  "kind": "metadata",
+  "schema_version": 1,
+  "provider": {
+    "name": "My authorised metadata catalogue",
+    "url": "https://your-authorised-api.example/catalogue?q={query}&page={page}",
+    "method": "GET",
+    "items": "data.items",
+    "title": "name",
+    "alternate": "original_name",
+    "image": "images.poster",
+    "type": "format",
+    "total": "episode_count",
+    "next": "data.has_next",
+    "media_id": "id",
+    "episode_url": "",
+    "episode_items": "data.episodes",
+    "episode_number": "number",
+    "episode_title": "title",
+    "episode_language": "language",
+    "episode_next": "data.has_next"
+  }
+}

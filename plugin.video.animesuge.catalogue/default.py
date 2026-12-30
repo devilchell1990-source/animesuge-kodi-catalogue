@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import sys
+import uuid
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode
@@ -12,7 +13,7 @@ import xbmcaddon
 import xbmcgui
 import xbmcplugin
 import xbmcvfs
-from resources.lib import catalogue, custom
+from resources.lib import catalogue, custom, episodes
 
 ADDON = xbmcaddon.Addon()
 BASE = sys.argv[0]
@@ -88,7 +89,7 @@ def watch():
 def add_record(rec):
     record=dict(rec)
     # Keep only metadata; no external page, episode, video or stream locator.
-    allowed=('title','alternate','description','image','type','sub','dub','total')
+    allowed=('title','alternate','description','image','type','sub','dub','total','provider_id','external_id')
     record={k:str(record.get(k,'') or '')[:2500] for k in allowed}
     title=record['title']
     if record.get('type'): title+=' · '+record['type']
@@ -104,7 +105,8 @@ def details(rec):
     if info: add('Details — '+' · '.join(info),'information',data=json.dumps(rec,ensure_ascii=False))
     exists=watch_key(rec) in watch()
     add('Remove from watchlist' if exists else 'Add to watchlist','watch_toggle',data=json.dumps(rec,ensure_ascii=False))
-    add('Playback availability','playback_info')
+    add('Episodes','episodes',data=json.dumps(rec,ensure_ascii=False))
+    add('Select an episode manually','manual_episode',data=json.dumps(rec,ensure_ascii=False))
     end()
 
 def details_text(rec):
@@ -115,6 +117,92 @@ def details_text(rec):
     if rec.get('description'): lines+=['',rec['description']]
     DIALOG.textviewer(NAME,'\n'.join(lines))
     details(rec)
+
+
+def episode_data(rec,number,title='',language=''):
+    return dict(data=json.dumps(rec,ensure_ascii=False),number=number,episode_title=title,language=language)
+
+def episode_label(number,title='',language=''):
+    return 'Episode '+str(number)+(' — '+title if title else '')+(' · '+language if language else '')
+
+def episode_list(rec,page=1):
+    p=None
+    if rec.get('provider_id'):
+        p=next((x for x in providers() if x.get('id')==rec['provider_id'] and x.get('enabled')),None)
+    if p and p.get('episode_url'):
+        rows,more=custom.fetch_episodes(p,rec.get('external_id',''),page)
+    else:
+        rows,more=episodes.slots(rec,page)
+    xbmcplugin.setContent(HANDLE,'episodes')
+    for row in rows:
+        add(episode_label(row['number'],row['title'],row['language']),'episode',**episode_data(rec,row['number'],row['title'],row['language']))
+    if more:
+        add('Next page ›','episodes',data=json.dumps(rec,ensure_ascii=False),page=page+1)
+    if not rows:
+        add('Select episode manually','manual_episode',data=json.dumps(rec,ensure_ascii=False))
+        DIALOG.ok(NAME,'No episode metadata is available. You can select an episode manually or configure an episode metadata endpoint.')
+    end()
+
+def local_links():
+    rows=read_json('local_media.json',{})
+    return rows if isinstance(rows,dict) else {}
+
+def episode_key(rec,number):
+    return watch_key(rec)+':'+str(number)
+
+def episode_menu(rec,number,title='',language=''):
+    args=episode_data(rec,number,title,language)
+    entries=local_links().get(episode_key(rec,number),[])
+    for item in entries:
+        label='Play local file · '+item.get('edition','Other')+' · '+item.get('quality','Unspecified')
+        li=xbmcgui.ListItem(label=text(label))
+        li.setProperty('IsPlayable','true')
+        li.setInfo('video',{'title':text(rec['title']+' — '+episode_label(number,title,language)),'mediatype':'episode'})
+        xbmcplugin.addDirectoryItem(HANDLE,route('play_local',**args,link_id=item['id']),li,isFolder=False)
+    add('Link a local video file','attach_local',**args)
+    if entries: add('Remove a local file link','remove_local',**args)
+    add('Online playback status','playback_info',**args)
+    end()
+
+def attach_local(rec,number,title='',language=''):
+    path=DIALOG.browseSingle(1,'Select a video file you are authorised to play','video','.mkv|.mp4|.avi|.mov|.webm|.m4v|.ts|.mpg|.mpeg|.wmv')
+    if not path:
+        episode_menu(rec,number,title,language); return
+    if not episodes.is_local_media(path) or not xbmcvfs.exists(path):
+        DIALOG.ok(NAME,'Choose an existing local file or a file from your connected local network library. HTTP streams are not supported here.')
+        episode_menu(rec,number,title,language); return
+    editions=['Original / subtitled','Dubbed','Other / dual audio']
+    selected=DIALOG.select('Label this file version',editions)
+    if selected<0: episode_menu(rec,number,title,language); return
+    qualities=['Unspecified','480p','720p','1080p','1440p','2160p']
+    quality=DIALOG.select('Label the file quality (optional; not detected)',qualities)
+    if quality<0: episode_menu(rec,number,title,language); return
+    rows=local_links(); key=episode_key(rec,number)
+    entries=rows.setdefault(key,[])
+    if not any(x.get('path')==path and x.get('edition')==editions[selected] and x.get('quality')==qualities[quality] for x in entries):
+        entries.append({'id':uuid.uuid4().hex,'path':path,'edition':editions[selected],'quality':qualities[quality]})
+    save_json('local_media.json',rows)
+    episode_menu(rec,number,title,language)
+
+def remove_local(rec,number,title='',language=''):
+    rows=local_links(); key=episode_key(rec,number); entries=rows.get(key,[])
+    if entries:
+        i=DIALOG.select('Remove a link (does not delete the media file)',[x['edition']+' · '+x['quality'] for x in entries])
+        if i>=0 and DIALOG.yesno(NAME,'Remove this association? The file will not be deleted.'):
+            del entries[i]; save_json('local_media.json',rows)
+    episode_menu(rec,number,title,language)
+
+def play_local(rec,number,link_id):
+    entries=local_links().get(episode_key(rec,number),[])
+    entry=next((x for x in entries if x.get('id')==link_id),None)
+    path=entry.get('path','') if entry else ''
+    if not episodes.is_local_media(path) or not xbmcvfs.exists(path):
+        DIALOG.ok(NAME,'The linked local file is unavailable. Link it again from the episode menu.')
+        xbmcplugin.setResolvedUrl(HANDLE,False,xbmcgui.ListItem())
+        return
+    li=xbmcgui.ListItem(path=path)
+    li.setInfo('video',{'title':text(rec['title']+' — Episode '+number),'mediatype':'episode'})
+    xbmcplugin.setResolvedUrl(HANDLE,True,li)
 
 def load_catalog(path,page=1,keyword=''):
     result=catalogue.listing(path,page,keyword)
@@ -134,8 +222,11 @@ def genres():
     end()
 
 def manage():
-    add('Add custom JSON API','add_provider')
-    add('Add AniList metadata preset','add_anilist')
+    add('Quick setup — detect JSON metadata automatically','quick_setup')
+    add('Add AniList metadata preset (test & save)','add_anilist')
+    add('Anime Bench local metadata preset','add_bench_metadata')
+    add('Import metadata provider JSON','import_profile')
+    add('Advanced manual API configuration','add_provider')
     add('API configuration help','help')
     for p in providers():
         add(('Enabled' if p.get('enabled') else 'Disabled')+' · '+p['name'],'edit_provider',pid=p['id'])
@@ -190,6 +281,63 @@ def add_provider():
     update_provider(p)
     edit_provider(p)
 
+
+def quick_setup(preset=False):
+    name='Anime Bench metadata' if preset else ask('Metadata provider name')
+    if not name: manage(); return
+    url='http://localhost:8787/api/search?q={query}' if preset else ask('Documented JSON metadata API URL')
+    if not url: manage(); return
+    term=ask('Test search phrase (optional)','Naruto') if '{query}' in url else ''
+    token=''
+    if not preset and DIALOG.yesno(NAME,'Does this metadata API require a bearer token?'):
+        token=ask('Bearer token',secret=True)
+    try:
+        p,titles=custom.auto_setup_get(name,url,term,token)
+        sample='\n'.join(titles[:5])
+        msg='Metadata detected successfully.\nArray: '+(p['items'] or '(root)')+'\nTitle: '+p['title']+'\n\nSample titles:\n'+sample
+        if DIALOG.yesno('Save detected provider?',msg):
+            update_provider(p)
+            source_menu(p)
+        else: manage()
+    except Exception as e:
+        DIALOG.ok(NAME,error_message(e)+'\nUse a running, documented JSON metadata API or configure the provider manually.')
+        manage()
+
+def add_anilist_tested():
+    p=custom.anilist_preset()
+    try:
+        rows,_=custom.fetch(p,'Naruto',1)
+        if not rows: raise ValueError('No title records were returned by the metadata preset.')
+        if DIALOG.yesno('Save AniList preset?','Connection succeeded. Example: '+rows[0]['title']):
+            update_provider(p); source_menu(p)
+        else: manage()
+    except Exception as e:
+        if DIALOG.yesno(NAME,error_message(e)+'\nSave this metadata preset disabled until you can test it?'):
+            p['enabled']=False; update_provider(p); edit_provider(p)
+        else: manage()
+
+def import_provider_file():
+    path=DIALOG.browseSingle(1,'Select a metadata provider JSON profile','files','.json')
+    if not path: manage(); return
+    if not episodes.is_local_media(path):
+        DIALOG.ok(NAME,'Choose a local or connected library JSON file.'); manage(); return
+    handle=None
+    try:
+        handle=xbmcvfs.File(path)
+        if handle.size()>256*1024: raise ValueError('Provider profile is too large (maximum 256 KB).')
+        data=json.loads(handle.read(256*1024+1))
+        p=custom.import_profile(data)
+        summary='Provider: '+p['name']+'\nMethod: '+p['method']+'\nTitle mapping: '+p['title']+'\n\nImport this metadata provider? Credentials will not be imported.'
+        if DIALOG.yesno('Import metadata provider',summary):
+            update_provider(p)
+            DIALOG.ok(NAME,'Imported disabled. Test the connection, set credentials if needed, then enable the provider.')
+            edit_provider(p)
+        else: manage()
+    except Exception as e:
+        DIALOG.ok(NAME,error_message(e)); manage()
+    finally:
+        if handle is not None: handle.close()
+
 def edit_provider(p):
     add('Test connection','test_provider',pid=p['id'])
     add('Disable provider' if p.get('enabled') else 'Enable provider','toggle_provider',pid=p['id'])
@@ -243,7 +391,7 @@ def error_message(e):
     if isinstance(e,ValueError): return str(e)
     return 'Unexpected error. See Kodi log for the error category.'
 
-HELP="""Add one provider at a time. Choose GET or POST JSON. A URL may contain {query} and {page}; they are substituted safely. POST JSON may put these exact placeholders in string values. Map the results array with a dotted path (for example data.Page.media). Map title and optional metadata fields with dotted paths. Use title.english|title.romaji for fallback. Leave results path blank for a root array. A has-next-page mapping may point to a boolean. Only catalogue metadata is accepted. Tokens are saved on this Kodi profile, so do not share its add-on data folder. Configure only APIs you are authorised to access."""
+HELP="""Use Quick setup to detect fields from a documented JSON GET metadata endpoint. Import a provider JSON profile using the local file chooser, or configure one manually. Choose GET or POST JSON for advanced setup. A URL may contain {query} and {page}; they are substituted safely. POST JSON may put these exact placeholders in string values. Map the results array with a dotted path (for example data.Page.media). Map title and optional metadata fields with dotted paths. Use title.english|title.romaji for fallback. Leave results path blank for a root array. A has-next-page mapping may point to a boolean. For separate episode metadata, map the catalogue title ID and set an Episode metadata URL containing {id} and optionally {page}, an episode array path, number and title fields, language and next-page mapping. This retrieves episode metadata only. Tokens are saved on this Kodi profile, so do not share its add-on data folder. Configure only APIs you are authorised to access."""
 def main():
     action=PARAM.get('action','root')
     page=max(1,int(PARAM.get('page','1')))
@@ -258,8 +406,10 @@ def main():
     elif action=='manage': manage()
     elif action=='sources': sources()
     elif action=='add_provider': add_provider()
-    elif action=='add_anilist':
-        p=custom.anilist_preset(); update_provider(p); edit_provider(p)
+    elif action=='add_anilist': add_anilist_tested()
+    elif action=='quick_setup': quick_setup()
+    elif action=='add_bench_metadata': quick_setup(True)
+    elif action=='import_profile': import_provider_file()
     elif action=='edit_provider': edit_provider(provider(pid))
     elif action=='edit_field': edit_field(provider(pid),PARAM.get('field',''))
     elif action=='test_provider': test_provider(provider(pid))
@@ -291,13 +441,29 @@ def main():
             if k in rows: del rows[k]
             else: rows[k]=rec
             save_json('watchlist.json',rows); details(rec)
+    elif action in ('episodes','manual_episode','episode','attach_local','remove_local','play_local'):
+        rec=json.loads(PARAM.get('data','{}'))
+        if not rec.get('title'): raise ValueError('Title data unavailable.')
+        number=PARAM.get('number','')
+        title=PARAM.get('episode_title','')
+        language=PARAM.get('language','')
+        if action=='episodes': episode_list(rec,page)
+        elif action=='manual_episode':
+            n=ask('Enter episode number','1')
+            if n and len(n)<=40: episode_menu(rec,n)
+            else: details(rec)
+        elif not number: raise ValueError('Episode number unavailable.')
+        elif action=='episode': episode_menu(rec,number,title,language)
+        elif action=='attach_local': attach_local(rec,number,title,language)
+        elif action=='remove_local': remove_local(rec,number,title,language)
+        elif action=='play_local': play_local(rec,number,PARAM.get('link_id',''))
     elif action=='playback_info':
-        DIALOG.ok(NAME,'This release is a catalogue browser. No video stream resolver is configured. Playback requires a separately authorised provider interface.')
+        DIALOG.ok(NAME,'Local media playback is supported. Online video stream extraction and playback are not configured. Configure an authorised playback interface in a future release.')
         end(False)
     elif action=='help':
         DIALOG.textviewer('API configuration help',HELP); manage()
     elif action=='about':
-        DIALOG.textviewer(NAME,'Version 0.1.0\nIndependent catalogue browser, not affiliated with AnimeSuge.\nIncludes public catalogue navigation, search, genres, custom JSON metadata APIs and a local watchlist.\nNo video extraction or playback in this release.')
+        DIALOG.textviewer(NAME,'Version 0.2.0\nIndependent catalogue browser, not affiliated with AnimeSuge.\nIncludes catalogue browsing, episode metadata, watchlist, custom APIs, and user-linked local video playback.\nNo online stream extraction or playback in this release.')
         root()
     else: raise ValueError('Unknown action.')
 
@@ -305,4 +471,5 @@ try: main()
 except Exception as exc:
     xbmc.log(NAME+': '+type(exc).__name__,xbmc.LOGERROR)
     DIALOG.ok(NAME,error_message(exc))
-    end(False)
+    if PARAM.get('action')=='play_local': xbmcplugin.setResolvedUrl(HANDLE,False,xbmcgui.ListItem())
+    else: end(False)

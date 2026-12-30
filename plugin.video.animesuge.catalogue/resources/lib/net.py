@@ -30,7 +30,7 @@ class SafeRedirect(HTTPRedirectHandler):
 
 def request(url, *, method='GET', payload=None, token='', json_response=False, timeout=15):
     validate_url(url)
-    headers = {'User-Agent':'Kodi-AnimeSuge-Catalogue/0.1.0',
+    headers = {'User-Agent':'Kodi-AnimeSuge-Catalogue/0.2.0',
                'Accept':'application/json' if json_response else 'text/html'}
     if token:
         if '\r' in token or '\n' in token:

@@ -3,3 +3,4 @@ __pycache__/
 .kodi/
 providers.json
 watchlist.json
+local_media.json
