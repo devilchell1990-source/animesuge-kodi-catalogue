@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<addon id="plugin.video.animesuge.catalogue" name="AnimeSuge Catalogue" version="0.1.0" provider-name="Independent Kodi add-on">
+  <requires><import addon="xbmc.python" version="3.0.0"/></requires>
+  <extension point="xbmc.python.pluginsource" library="default.py"><provides>video</provides></extension>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="en_GB">Browse anime catalogues and add custom metadata APIs.</summary>
+    <description lang="en_GB">An independent catalogue browser with search, genres, watchlist and configurable JSON metadata providers. Video playback is not implemented in this release.</description>
+    <platform>all</platform>
+  </extension>
+</addon>
