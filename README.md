@@ -1,6 +1,8 @@
 # AnimeSuge Catalogue 0.1.0
 
-**Installable ZIP:** [plugin.video.animesuge.catalogue-0.1.0.zip](dist/plugin.video.animesuge.catalogue-0.1.0.zip)
+### Kodi installation source
+
+Use `https://devilchell1990-source.github.io/animesuge-kodi-catalogue/` in Kodi File Manager once Pages is deployed. Install [the repository ZIP](docs/repository.animesuge.catalogue-1.0.0.zip), then choose Install from repository > AnimeSuge Catalogue Repository > Video add-ons. Alternatively, install [the direct catalogue ZIP](dist/plugin.video.animesuge.catalogue-0.1.0.zip).
 
 Independent Kodi catalogue browser. This release is **catalogue and metadata only**; it does not extract video streams or implement playback. It is a new project unrelated to AnimePulse or other Kodi add-ons.
 
